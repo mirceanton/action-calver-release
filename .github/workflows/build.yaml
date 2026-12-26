@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 name: Build
 permissions:
-  contents: write
+  contents: read
 
 on:
   push:
@@ -16,7 +16,7 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { token: '${{ secrets.GITHUB_TOKEN }}' }
+        with: { persist-credentials: false }
 
       - name: Setup mise
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
@@ -30,20 +30,38 @@ jobs:
       - name: Build dist/
         run: npm run build
 
-      - name: Push changes
+      - name: Check for changes
+        id: changes
         if: github.event_name == 'push'
+        run: |
+          if [ -n "$(git status --porcelain dist/)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate token
+        if: steps.changes.outputs.changed == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: '${{ secrets.BOT_APP_ID }}'
+          private-key: '${{ secrets.BOT_APP_PRIVATE_KEY }}'
+          permission-contents: write
+
+      - name: Push changes
+        if: steps.changes.outputs.changed == 'true'
         env:
           CI_COMMIT_AUTHOR: mr-borboto[bot]
           CI_COMMIT_MESSAGE: 'build: update dist'
           CI_COMMIT_EMAIL: 170036086+mr-borboto[bot]@users.noreply.github.com
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          if [ -z "$(git status --porcelain dist/)" ]; then
-            echo "No changes to dist/"
-            exit 0
-          fi
-
           git config --local user.email "${{ env.CI_COMMIT_EMAIL }}"
           git config --local user.name "${{ env.CI_COMMIT_AUTHOR }}"
           git add dist/
           git commit -m "${{ env.CI_COMMIT_MESSAGE }}"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$APP_TOKEN" | base64 -w 0)"
+          export GIT_CONFIG_VALUE_0
+          echo "::add-mask::$GIT_CONFIG_VALUE_0"
           git push
